@@ -1,0 +1,3 @@
+-r requirements.txt
+# Optional embedded local PostgreSQL binary for Windows/macOS/Linux without Docker or system PostgreSQL
+pgserver>=0.1.3

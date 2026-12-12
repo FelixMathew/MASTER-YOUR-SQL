@@ -1,0 +1,15 @@
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+SQLAlchemy==2.0.35
+alembic==1.13.3
+pydantic==2.9.2
+psycopg2-binary==2.9.11
+sqlparse==0.5.5
+sqlglot>=25.0.0
+passlib==1.7.4
+bcrypt==4.0.1
+PyJWT==2.12.1
+python-dotenv==1.0.1
+httpx==0.27.2
+pytest>=8.0.0
+pytest-asyncio>=0.23.0

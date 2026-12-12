@@ -1,0 +1,32 @@
+# Render Blueprint for hosting the FastAPI backend + PostgreSQL database
+# paired with the GitHub Pages frontend at https://felixmathew.github.io/MASTER-YOUR-SQL/
+
+databases:
+  - name: sql-mastery-db
+    plan: free
+    databaseName: sql_mastery
+    user: sql_mastery_user
+
+services:
+  - type: web
+    name: sql-mastery-backend
+    runtime: python
+    plan: free
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: sql-mastery-db
+          property: connectionString
+      - key: AUTO_START_LOCAL_POSTGRES
+        value: "false"
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://felixmathew.github.io,http://localhost:5173
+      - key: SQL_QUERY_TIMEOUT_MS
+        value: "3000"
+      - key: SQL_MAX_ROWS
+        value: "500"

@@ -1,0 +1,68 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: sql-mastery-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERPASS:-postgres_dev_password}
+      POSTGRES_DB: postgres
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: sql-mastery-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_SUPERUSER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_SUPERPASS: ${POSTGRES_SUPERPASS:-postgres_dev_password}
+      APP_DB_NAME: ${APP_DB_NAME:-sql_mastery_app}
+      APP_DB_USER: ${APP_DB_USER:-sql_app_user}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-sql_app_dev_password}
+      APP_DATABASE_URL: postgresql+psycopg2://${APP_DB_USER:-sql_app_user}:${APP_DB_PASSWORD:-sql_app_dev_password}@postgres:5432/${APP_DB_NAME:-sql_mastery_app}
+      PRACTICE_DB_NAME: ${PRACTICE_DB_NAME:-sql_mastery_practice}
+      PRACTICE_ADMIN_USER: ${PRACTICE_ADMIN_USER:-sql_practice_admin}
+      PRACTICE_ADMIN_PASSWORD: ${PRACTICE_ADMIN_PASSWORD:-sql_practice_admin_dev_password}
+      PRACTICE_LEARNER_USER: ${PRACTICE_LEARNER_USER:-sql_learner_role}
+      PRACTICE_LEARNER_PASSWORD: ${PRACTICE_LEARNER_PASSWORD:-sql_learner_dev_password}
+      PRACTICE_ADMIN_DATABASE_URL: postgresql://${PRACTICE_ADMIN_USER:-sql_practice_admin}:${PRACTICE_ADMIN_PASSWORD:-sql_practice_admin_dev_password}@postgres:5432/${PRACTICE_DB_NAME:-sql_mastery_practice}
+      PRACTICE_DATABASE_URL: postgresql://${PRACTICE_LEARNER_USER:-sql_learner_role}:${PRACTICE_LEARNER_PASSWORD:-sql_learner_dev_password}@postgres:5432/${PRACTICE_DB_NAME:-sql_mastery_practice}
+      AUTO_START_LOCAL_POSTGRES: "false"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-this-to-a-long-random-secret-string-for-local-dev}
+      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+      SQL_QUERY_TIMEOUT_MS: 3000
+      SQL_MAX_ROWS: 500
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: sql-mastery-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      VITE_API_URL: http://localhost:8000/api
+    ports:
+      - "5173:5173"
+
+volumes:
+  postgres_data:
