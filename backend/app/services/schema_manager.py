@@ -1,6 +1,19 @@
 import re
+import threading
 from typing import Any, Dict, List, Tuple
 from psycopg2 import sql as pg_sql
+
+_SCHEMA_LOCKS: Dict[str, threading.Lock] = {}
+_SCHEMA_LOCKS_GUARD = threading.Lock()
+
+
+def _get_schema_lock(schema_name: str) -> threading.Lock:
+    with _SCHEMA_LOCKS_GUARD:
+        lock = _SCHEMA_LOCKS.get(schema_name)
+        if lock is None:
+            lock = threading.Lock()
+            _SCHEMA_LOCKS[schema_name] = lock
+        return lock
 
 from app.core.config import settings
 from app.core.database import get_practice_admin_conn
@@ -78,6 +91,14 @@ def ensure_workspace_schema(workspace_key: str, dataset: str, force_reset: bool 
         dataset = "trail_base"
     schema_name = sanitize_workspace_schema(workspace_key, dataset)
     tables = DATASET_TABLES[dataset]
+
+    with _get_schema_lock(schema_name):
+        return _ensure_workspace_schema_locked(schema_name, dataset, tables, force_reset=force_reset)
+
+
+def _ensure_workspace_schema_locked(
+    schema_name: str, dataset: str, tables: List[str], force_reset: bool = False
+) -> str:
 
     conn = get_practice_admin_conn()
     conn.autocommit = True

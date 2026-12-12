@@ -1,11 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Clock, Database, Download, History, RotateCcw, Table2 } from 'lucide-react';
+import { Clock, Database, Download, Eye, History, RotateCcw, ShieldCheck, Table2 } from 'lucide-react';
 import { api } from '../api/client';
 import { ExplainPlanTree } from '../components/workspace/ExplainPlanTree';
 import { SqlEditorPane } from '../components/workspace/SqlEditorPane';
+import { TableVisualizerCard } from '../components/workspace/TableVisualizerCard';
 import { Badge, Button, Card, cn } from '../components/ui/Primitives';
-import type { SqlExecuteResponse } from '../types';
+import { parseLiveTableBlueprints } from '../utils/sqlTablePreviewParser';
+import type { SqlExecuteResponse, VisualizationTableSnapshot } from '../types';
 
 const DATASETS = [
   { key: 'trail_base', label: 'Trail Gear (Beginner)' },
@@ -17,6 +19,18 @@ const DATASETS = [
   { key: 'sandbox', label: 'Blank Sandbox (DDL)' },
 ];
 
+const SALES_ORDERS_TEMPLATE = `CREATE TABLE sales_orders (
+    order_id INTEGER PRIMARY KEY,
+    customer_name VARCHAR(100) NOT NULL,
+    product VARCHAR(100) NOT NULL,
+    category VARCHAR(50) NOT NULL,
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    unit_price NUMERIC(10,2) NOT NULL CHECK (unit_price >= 0),
+    rating NUMERIC(2,1) CHECK (rating BETWEEN 0 AND 5),
+    order_date DATE NOT NULL,
+    city VARCHAR(50) NOT NULL
+);`;
+
 const DEFAULT_QUERIES: Record<string, string> = {
   trail_base: 'SELECT * FROM gear_catalog ORDER BY record_id;',
   ecommerce: 'SELECT p.product_name, c.category_name, p.price FROM products p JOIN categories c ON c.category_id = p.category_id ORDER BY p.price DESC;',
@@ -24,8 +38,35 @@ const DEFAULT_QUERIES: Record<string, string> = {
   banking: 'SELECT a.account_number, c.full_name, a.account_type, a.balance FROM accounts a JOIN customers c ON c.customer_id = a.customer_id ORDER BY a.account_id;',
   employees: 'SELECT full_name, department_id, salary, DENSE_RANK() OVER (PARTITION BY department_id ORDER BY salary DESC) AS dept_rank FROM employees;',
   sales: "EXPLAIN (ANALYZE, BUFFERS)\nSELECT region_code, COUNT(*), ROUND(SUM(amount), 2) AS total_rev FROM sales_events WHERE event_date >= '2026-01-01' GROUP BY region_code;",
-  sandbox: 'CREATE TABLE IF NOT EXISTS my_tasks (\n    task_id INTEGER PRIMARY KEY,\n    title TEXT NOT NULL,\n    done BOOLEAN DEFAULT FALSE\n);\nINSERT INTO my_tasks VALUES (1, \'Learn PostgreSQL\', TRUE) ON CONFLICT DO NOTHING;\nSELECT * FROM my_tasks;',
+  sandbox: SALES_ORDERS_TEMPLATE,
 };
+
+function buildSampleInsertSql(table: VisualizationTableSnapshot): string {
+  const nextId = table.rows.length + 101;
+  if (table.table_name.toLowerCase() === 'sales_orders') {
+    const samples = [
+      `(${nextId}, 'Asha Nair', 'Trail Lantern', 'Lighting', 2, 45.50, 4.8, '2026-06-15', 'Chennai')`,
+      `(${nextId}, 'Rohan Verma', 'Dry Bag 20L', 'Camp Gear', 1, 120.00, 4.9, '2026-06-16', 'Bengaluru')`,
+      `(${nextId}, 'Meera Iyer', 'Camp Stove', 'Cookware', 3, 79.99, 4.5, '2026-06-17', 'Coimbatore')`,
+    ];
+    const picked = samples[table.rows.length % samples.length];
+    const cols = table.columns.join(', ');
+    return `INSERT INTO ${table.table_name} (${cols})\nVALUES ${picked};`;
+  }
+
+  const details = table.column_details || [];
+  const vals = table.columns.map((col, idx) => {
+    const dt = (details[idx]?.data_type || '').toLowerCase();
+    const isPk = table.primary_keys.includes(col) || col.endsWith('_id');
+    if (dt.includes('bool')) return 'TRUE';
+    if (dt.includes('date')) return "'2026-06-15'";
+    if (dt.includes('int') || dt.includes('serial') || dt.includes('num') || dt.includes('dec')) {
+      return isPk ? String(nextId) : '1';
+    }
+    return `'Sample ${col}'`;
+  });
+  return `INSERT INTO ${table.table_name} (${table.columns.join(', ')})\nVALUES (${vals.join(', ')});`;
+}
 
 export const PlaygroundPage: React.FC = () => {
   const [searchParams] = useSearchParams();
@@ -34,11 +75,24 @@ export const PlaygroundPage: React.FC = () => {
 
   const [dataset, setDataset] = useState(initialDs);
   const [sql, setSql] = useState(initialSql);
+  const [previewOnly, setPreviewOnly] = useState(true);
+  const [lastExecutedSql, setLastExecutedSql] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<SqlExecuteResponse | null>(null);
   const [schemaInfo, setSchemaInfo] = useState<any>(null);
   const [history, setHistory] = useState<any[]>([]);
-  const [rightPanel, setRightPanel] = useState<'results' | 'explain' | 'history'>('results');
+  const [rightPanel, setRightPanel] = useState<'results' | 'table' | 'explain' | 'history'>(
+    initialDs === 'sandbox' ? 'table' : 'results'
+  );
+
+  const liveBlueprints = useMemo(() => parseLiveTableBlueprints(sql), [sql]);
+  const sqlChangedSinceRun = lastExecutedSql === null || sql.trim() !== lastExecutedSql.trim();
+
+  useEffect(() => {
+    if (liveBlueprints.length > 0 && sqlChangedSinceRun && rightPanel === 'results') {
+      setRightPanel('table');
+    }
+  }, [liveBlueprints.length, sqlChangedSinceRun, rightPanel]);
 
   const loadSchemaAndHistory = useCallback(async (ds: string) => {
     try {
@@ -58,15 +112,41 @@ export const PlaygroundPage: React.FC = () => {
     if (!sql.trim()) return;
     setRunning(true);
     try {
-      const res = await api.executeSql({ sql, dataset, capture_diff: true });
+      const res = await api.executeSql({
+        sql,
+        dataset,
+        capture_diff: true,
+        preview_rollback: previewOnly,
+      });
       setResult(res);
-      if (res.explain_plan) setRightPanel('explain');
-      else setRightPanel('results');
+      setLastExecutedSql(sql);
+      if (res.explain_plan) {
+        setRightPanel('explain');
+      } else if (res.analysis?.is_ddl || res.analysis?.is_mutation) {
+        setRightPanel('table');
+      } else {
+        setRightPanel('results');
+      }
       await loadSchemaAndHistory(dataset);
     } finally {
       setRunning(false);
     }
-  }, [sql, dataset, loadSchemaAndHistory]);
+  }, [sql, dataset, previewOnly, loadSchemaAndHistory]);
+
+  const handleOpenTableBuilder = () => {
+    setDataset('sandbox');
+    setPreviewOnly(true);
+    setSql(SALES_ORDERS_TEMPLATE);
+    setResult(null);
+    setLastExecutedSql(null);
+    setRightPanel('table');
+  };
+
+  const handleInsertSampleRow = (tbl: VisualizationTableSnapshot) => {
+    const insertSql = buildSampleInsertSql(tbl);
+    setSql((prev) => `${prev.trimEnd()}\n\n${insertSql}`);
+    setRightPanel('table');
+  };
 
   const handleResetDb = async () => {
     await api.resetDatabase(dataset);
@@ -104,6 +184,32 @@ export const PlaygroundPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant={dataset === 'sandbox' && previewOnly ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={handleOpenTableBuilder}
+            title="Practice CREATE TABLE & INSERT visually without saving changes"
+          >
+            <Table2 className="h-3.5 w-3.5" /> Table Builder
+          </Button>
+          <label
+            className={cn(
+              'flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors',
+              previewOnly
+                ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+            )}
+            title="Validate DDL and INSERT statements against real PostgreSQL, then roll back automatically so nothing is saved"
+          >
+            <input
+              type="checkbox"
+              checked={previewOnly}
+              onChange={(e) => setPreviewOnly(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            <Eye className="h-3.5 w-3.5" />
+            <span>Preview Only (Don&apos;t Save)</span>
+          </label>
           <select
             value={dataset}
             onChange={(e) => {
@@ -111,6 +217,12 @@ export const PlaygroundPage: React.FC = () => {
               setDataset(ds);
               setSql(DEFAULT_QUERIES[ds] || '');
               setResult(null);
+              setLastExecutedSql(null);
+              if (ds === 'sandbox') {
+                setRightPanel('table');
+              } else {
+                setRightPanel('results');
+              }
             }}
             className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
           >
@@ -198,9 +310,10 @@ export const PlaygroundPage: React.FC = () => {
 
           <Card className="overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-950">
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 {[
                   { id: 'results', label: `Results${result?.ok ? ` (${result.row_count})` : ''}` },
+                  { id: 'table', label: 'Table Visualizer' },
                   { id: 'explain', label: 'EXPLAIN Plan' },
                   { id: 'history', label: 'Query History' },
                 ].map((tab) => (
@@ -219,19 +332,68 @@ export const PlaygroundPage: React.FC = () => {
                 ))}
               </div>
 
-              {result?.ok && rightPanel === 'results' && (
-                <div className="flex items-center gap-2">
-                  {result.truncated && (
-                    <Badge variant="amber">Showing first {result.row_count} rows</Badge>
-                  )}
-                  <Button size="xs" variant="secondary" onClick={handleExportCsv}>
-                    <Download className="h-3 w-3" /> Export CSV
-                  </Button>
-                </div>
-              )}
+              <div className="flex items-center gap-2">
+                {result?.ok && !result.mutated_database && result.analysis?.is_mutation && (
+                  <Badge variant="amber" className="flex items-center gap-1">
+                    <ShieldCheck className="h-3 w-3" /> Rolled Back (Not Saved)
+                  </Badge>
+                )}
+                {result?.ok && rightPanel === 'results' && (
+                  <>
+                    {result.truncated && (
+                      <Badge variant="amber">Showing first {result.row_count} rows</Badge>
+                    )}
+                    <Button size="xs" variant="secondary" onClick={handleExportCsv}>
+                      <Download className="h-3 w-3" /> Export CSV
+                    </Button>
+                  </>
+                )}
+              </div>
             </div>
 
             <div className="p-3">
+              {rightPanel === 'table' && (
+                <>
+                  {!sqlChangedSinceRun && result?.ok && result.source_tables.length > 0 ? (
+                    <TableVisualizerCard
+                      tables={result.source_tables}
+                      mode={result.mutated_database ? 'postgres_saved' : 'postgres_preview'}
+                      onInsertSampleRow={handleInsertSampleRow}
+                      onGenerateSelect={(tblName) =>
+                        setSql((prev) => `${prev.trimEnd()}\nSELECT * FROM ${tblName};`)
+                      }
+                    />
+                  ) : liveBlueprints.length > 0 ? (
+                    <TableVisualizerCard
+                      tables={liveBlueprints}
+                      mode="live_blueprint"
+                      onInsertSampleRow={handleInsertSampleRow}
+                      onGenerateSelect={(tblName) =>
+                        setSql((prev) => `${prev.trimEnd()}\nSELECT * FROM ${tblName};`)
+                      }
+                    />
+                  ) : result?.ok && result.source_tables.length > 0 ? (
+                    <TableVisualizerCard
+                      tables={result.source_tables}
+                      mode={result.mutated_database ? 'postgres_saved' : 'postgres_preview'}
+                      onInsertSampleRow={handleInsertSampleRow}
+                    />
+                  ) : (
+                    <div className="py-10 text-center text-xs text-slate-400">
+                      Paste a <code className="font-mono text-indigo-600">CREATE TABLE ...</code> statement above or click{' '}
+                      <button
+                        type="button"
+                        onClick={handleOpenTableBuilder}
+                        className="font-semibold text-indigo-600 underline hover:text-indigo-700"
+                      >
+                        Table Builder
+                      </button>{' '}
+                      to inspect columns, types, constraints, and unsaved row previews visually.
+                    </div>
+                  )}
+                </>
+              )}
+
               {rightPanel === 'results' && (
                 <>
                   {!result ? (

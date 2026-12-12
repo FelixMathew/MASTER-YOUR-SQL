@@ -95,12 +95,24 @@ export interface LessonDetail extends LessonSummary {
   next_lesson_id?: string | null;
 }
 
+export interface ColumnSchemaDetail {
+  name: string;
+  data_type: string;
+  nullable: boolean;
+  default_value?: string | null;
+  is_primary_key: boolean;
+  is_unique: boolean;
+  check_constraints: string[];
+}
+
 export interface VisualizationTableSnapshot {
   table_name: string;
   columns: string[];
   rows: unknown[][];
   primary_keys: string[];
   foreign_keys: { column: string; references_table: string; references_column: string }[];
+  column_details?: ColumnSchemaDetail[];
+  table_constraints?: string[];
 }
 
 export interface SqlAnalysisMetadata {

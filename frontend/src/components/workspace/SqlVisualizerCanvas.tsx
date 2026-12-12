@@ -83,6 +83,11 @@ const SourceTableCard: React.FC<{
                 return (
                   <th
                     key={col}
+                    title={
+                      table.column_details?.find((d) => d.name === col)?.data_type
+                        ? `${col}: ${table.column_details.find((d) => d.name === col)?.data_type}`
+                        : col
+                    }
                     className={cn(
                       'px-2.5 py-1.5 font-mono text-[9.5px] font-semibold uppercase tracking-wider text-slate-400 whitespace-nowrap',
                       isColSelected && 'bg-indigo-50/70 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300'
@@ -97,6 +102,16 @@ const SourceTableCard: React.FC<{
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+            {table.rows.length === 0 && (
+              <tr>
+                <td
+                  colSpan={Math.max(1, Math.min(6, table.columns.length))}
+                  className="px-3 py-4 text-center text-[11px] text-slate-400"
+                >
+                  Empty table structure ({table.columns.length} columns defined, 0 rows).
+                </td>
+              </tr>
+            )}
             {table.rows.slice(0, 10).map((row, rIdx) => {
               const rowPk = pkIdx >= 0 ? String(row[pkIdx]) : String(rIdx);
               const isPicked = showHighlights && highlightedSet.has(rowPk);

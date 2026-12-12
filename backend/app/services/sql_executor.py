@@ -10,7 +10,7 @@ from psycopg2 import sql as pg_sql
 
 from app.core.config import settings
 from app.core.database import get_practice_learner_conn
-from app.schemas.sql import SqlExecuteResponse, VisualizationTableSnapshot
+from app.schemas.sql import ColumnSchemaDetail, SqlExecuteResponse, VisualizationTableSnapshot
 from app.services.schema_manager import DATASET_FKS, DATASET_TABLES, ensure_workspace_schema
 from app.services.sql_guard import _is_safe_transaction_control, _unwrap_explain, validate_sql_query
 
@@ -61,38 +61,110 @@ def _friendly_pg_hint(pgcode: Optional[str], message: str) -> Optional[str]:
     return None
 
 
-def _fetch_table_snapshot(cur, schema_name: str, table_name: str, dataset: str, limit: int = 40) -> Optional[VisualizationTableSnapshot]:
+def _fetch_table_snapshot(
+    cur, schema_name: str, table_name: str, dataset: str, limit: int = 40
+) -> Optional[VisualizationTableSnapshot]:
     clean_tbl = table_name.split(".")[-1].strip('"')
+    candidate_schemas = [schema_name] + ([dataset] if dataset and dataset not in (schema_name, "sandbox") else [])
     try:
-        cur.execute(
-            """
-            SELECT column_name
-            FROM information_schema.columns
-            WHERE table_schema = %s AND table_name = %s
-            ORDER BY ordinal_position
-            """,
-            (schema_name, clean_tbl),
-        )
-        cols = [r[0] for r in cur.fetchall()]
-        if not cols:
+        resolved_schema: Optional[str] = None
+        table_oid: Optional[int] = None
+        for cand in candidate_schemas:
+            cur.execute(
+                """
+                SELECT c.oid
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = %s AND c.relname = %s AND c.relkind IN ('r', 'p', 'v', 'm')
+                LIMIT 1
+                """,
+                (cand, clean_tbl),
+            )
+            oid_row = cur.fetchone()
+            if oid_row:
+                resolved_schema = cand
+                table_oid = int(oid_row[0])
+                break
+
+        if not resolved_schema or table_oid is None:
             return None
 
         cur.execute(
             """
-            SELECT kcu.column_name
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-            WHERE tc.table_schema = %s AND tc.table_name = %s AND tc.constraint_type = 'PRIMARY KEY'
+            SELECT
+                a.attnum,
+                a.attname,
+                pg_catalog.format_type(a.atttypid, a.atttypmod) AS formatted_type,
+                a.attnotnull,
+                pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) AS default_expr
+            FROM pg_catalog.pg_attribute a
+            LEFT JOIN pg_catalog.pg_attrdef ad
+              ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+            WHERE a.attrelid = %s AND a.attnum > 0 AND NOT a.attisdropped
+            ORDER BY a.attnum
             """,
-            (schema_name, clean_tbl),
+            (table_oid,),
         )
-        pks = [r[0] for r in cur.fetchall()]
+        attr_rows = cur.fetchall()
+        if not attr_rows:
+            return None
+
+        cur.execute(
+            """
+            SELECT
+                con.contype::text,
+                con.conname,
+                pg_catalog.pg_get_constraintdef(con.oid, true) AS condef,
+                COALESCE(con.conkey, ARRAY[]::smallint[]) AS conkey
+            FROM pg_catalog.pg_constraint con
+            WHERE con.conrelid = %s
+            ORDER BY CASE con.contype WHEN 'p' THEN 1 WHEN 'u' THEN 2 WHEN 'f' THEN 3 WHEN 'c' THEN 4 ELSE 5 END, con.conname
+            """,
+            (table_oid,),
+        )
+        con_rows = cur.fetchall()
+
+        pk_attnums = set()
+        unique_attnums = set()
+        checks_by_attnum: Dict[int, List[str]] = {}
+        table_constraints: List[str] = []
+        pks: List[str] = []
+
+        for contype, _conname, condef, conkey in con_rows:
+            conkey_list = list(conkey or [])
+            if condef:
+                table_constraints.append(str(condef))
+            if contype == "p":
+                pk_attnums.update(conkey_list)
+            elif contype == "u" and len(conkey_list) == 1:
+                unique_attnums.update(conkey_list)
+            elif contype == "c":
+                for anum in conkey_list:
+                    checks_by_attnum.setdefault(int(anum), []).append(str(condef))
+
+        cols: List[str] = []
+        column_details: List[ColumnSchemaDetail] = []
+        for attnum, attname, formatted_type, attnotnull, default_expr in attr_rows:
+            cols.append(attname)
+            is_pk = attnum in pk_attnums
+            if is_pk:
+                pks.append(attname)
+            column_details.append(
+                ColumnSchemaDetail(
+                    name=attname,
+                    data_type=str(formatted_type),
+                    nullable=not bool(attnotnull),
+                    default_value=str(default_expr) if default_expr is not None else None,
+                    is_primary_key=is_pk,
+                    is_unique=attnum in unique_attnums,
+                    check_constraints=checks_by_attnum.get(int(attnum), []),
+                )
+            )
 
         order_expr = pg_sql.SQL(" ORDER BY {}").format(pg_sql.Identifier(pks[0])) if pks else pg_sql.SQL("")
         cur.execute(
             pg_sql.SQL("SELECT * FROM {}.{}{} LIMIT %s").format(
-                pg_sql.Identifier(schema_name),
+                pg_sql.Identifier(resolved_schema),
                 pg_sql.Identifier(clean_tbl),
                 order_expr,
             ),
@@ -113,6 +185,8 @@ def _fetch_table_snapshot(cur, schema_name: str, table_name: str, dataset: str, 
             rows=rows,
             primary_keys=pks,
             foreign_keys=fks,
+            column_details=column_details,
+            table_constraints=table_constraints,
         )
     except Exception:
         return None
@@ -222,6 +296,7 @@ def execute_practice_sql(
     before_snapshot: Optional[VisualizationTableSnapshot] = None
     after_snapshot: Optional[VisualizationTableSnapshot] = None
     source_tables: List[VisualizationTableSnapshot] = []
+    pre_rollback_snapshots: List[VisualizationTableSnapshot] = []
     explain_plan: Optional[Dict[str, Any]] = None
     status_message = "Query executed successfully."
     last_stmt_type = analysis.statement_types[-1] if analysis and analysis.statement_types else "SELECT"
@@ -349,14 +424,14 @@ def execute_practice_sql(
 
                 if analysis and analysis.is_mutation and not explicit_rollback:
                     if preview_rollback or mode == "read_only":
-                        after_snapshot = (
-                            _fetch_table_snapshot(cur, workspace_schema, target_tables[0], dataset)
-                            if target_tables
-                            else None
-                        )
+                        for tname in target_tables[:4]:
+                            snap = _fetch_table_snapshot(cur, workspace_schema, tname, dataset)
+                            if snap is not None:
+                                pre_rollback_snapshots.append(snap)
+                        after_snapshot = pre_rollback_snapshots[0] if pre_rollback_snapshots else None
                         conn.rollback()
                         mutated_database = False
-                        status_message = f"Previewed {last_stmt_type} (rolled back automatically)."
+                        status_message = f"Previewed {last_stmt_type} (rolled back automatically — not saved)."
                     else:
                         conn.commit()
                         mutated_database = True
@@ -376,12 +451,15 @@ def execute_practice_sql(
                 else:
                     conn.rollback()
 
-            # Load source tables for center canvas
-            for tname in target_tables[:4]:
-                snap = _fetch_table_snapshot(cur, workspace_schema, tname, dataset)
-                if snap is not None:
-                    source_tables.append(snap)
-            conn.rollback()
+            # Load source tables for center canvas (preserve uncommitted preview snapshots if rolled back)
+            if pre_rollback_snapshots:
+                source_tables.extend(pre_rollback_snapshots)
+            else:
+                for tname in target_tables[:4]:
+                    snap = _fetch_table_snapshot(cur, workspace_schema, tname, dataset)
+                    if snap is not None:
+                        source_tables.append(snap)
+                conn.rollback()
 
     except psycopg2.Error as exc:
         try:

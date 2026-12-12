@@ -52,6 +52,16 @@ test('complete end-to-end learning workflow with real PostgreSQL', async ({ page
   await page.getByRole('button', { name: /^Run$/i }).click();
   await expect(page.getByText('Lantern').first()).toBeVisible();
 
+  // 6b. Playground Table Builder visualizes CREATE TABLE + INSERT without saving
+  await page.getByRole('button', { name: /Table Builder/i }).click();
+  await expect(page.getByText('sales_orders').first()).toBeVisible();
+  await expect(page.getByText('9 cols · 0 rows')).toBeVisible();
+  await page.getByRole('button', { name: /Insert Sample Row/i }).click();
+  await expect(page.getByText('9 cols · 1 row')).toBeVisible();
+  await page.getByRole('button', { name: /^Run$/i }).click();
+  await expect(page.getByText('PostgreSQL Preview (Not Saved)')).toBeVisible();
+  await expect(page.getByText('Asha Nair').first()).toBeVisible();
+
   // 7. Practice page loads & submits
   await page.goto('/practice');
   await expect(page.getByRole('heading', { name: 'Filter Camp Gear Products' })).toBeVisible();

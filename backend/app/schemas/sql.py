@@ -22,12 +22,24 @@ class SqlResetRequest(BaseModel):
     dataset: str = Field(default="trail_base")
 
 
+class ColumnSchemaDetail(BaseModel):
+    name: str
+    data_type: str
+    nullable: bool = True
+    default_value: Optional[str] = None
+    is_primary_key: bool = False
+    is_unique: bool = False
+    check_constraints: List[str] = Field(default_factory=list)
+
+
 class VisualizationTableSnapshot(BaseModel):
     table_name: str
     columns: List[str]
     rows: List[List[Any]]
     primary_keys: List[str] = Field(default_factory=list)
     foreign_keys: List[Dict[str, str]] = Field(default_factory=list)
+    column_details: List[ColumnSchemaDetail] = Field(default_factory=list)
+    table_constraints: List[str] = Field(default_factory=list)
 
 
 class SqlAnalysisMetadata(BaseModel):

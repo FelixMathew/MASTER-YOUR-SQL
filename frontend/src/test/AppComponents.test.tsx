@@ -5,7 +5,9 @@ import { MemoryRouter } from 'react-router-dom';
 import { AppPreviewFrame } from '../components/workspace/AppPreviewFrame';
 import { ExplainPlanTree } from '../components/workspace/ExplainPlanTree';
 import { CurriculumSidebar } from '../components/workspace/CurriculumSidebar';
+import { TableVisualizerCard } from '../components/workspace/TableVisualizerCard';
 import { DashboardPage } from '../pages/DashboardPage';
+import { parseLiveTableBlueprints } from '../utils/sqlTablePreviewParser';
 import { useAppStore } from '../store/useAppStore';
 
 describe('AppPreviewFrame', () => {
@@ -150,5 +152,45 @@ describe('DashboardPage', () => {
       screen.getByText('What Is a Database, and How Does a Website Use SQL?')
     ).toBeInTheDocument();
     expect(screen.getByText('Start Learning')).toBeInTheDocument();
+  });
+});
+
+describe('TableVisualizerCard & Live SQL Blueprint Parser', () => {
+  const sampleCreateAndInsert = `
+    CREATE TABLE sales_orders (
+        order_id INTEGER PRIMARY KEY,
+        customer_name VARCHAR(100) NOT NULL,
+        product VARCHAR(100) NOT NULL,
+        category VARCHAR(50) NOT NULL,
+        quantity INTEGER NOT NULL CHECK (quantity > 0),
+        unit_price NUMERIC(10,2) NOT NULL CHECK (unit_price >= 0),
+        rating NUMERIC(2,1) CHECK (rating BETWEEN 0 AND 5),
+        order_date DATE NOT NULL,
+        city VARCHAR(50) NOT NULL
+    );
+    INSERT INTO sales_orders VALUES
+        (1, 'Asha Nair', 'Lantern', 'Lighting', 2, 40.50, 4.8, '2026-06-15', 'Chennai');
+  `;
+
+  it('parses all 9 columns, constraints, and inserted rows from SQL text', () => {
+    const tables = parseLiveTableBlueprints(sampleCreateAndInsert);
+    expect(tables).toHaveLength(1);
+    expect(tables[0].table_name).toBe('sales_orders');
+    expect(tables[0].columns).toHaveLength(9);
+    expect(tables[0].primary_keys).toEqual(['order_id']);
+    expect(tables[0].column_details?.[4].check_constraints[0]).toContain('quantity > 0');
+    expect(tables[0].column_details?.[5].data_type).toBe('NUMERIC(10,2)');
+    expect(tables[0].rows).toHaveLength(1);
+    expect(tables[0].rows[0][1]).toBe('Asha Nair');
+  });
+
+  it('renders visual table preview cleanly without saving', () => {
+    const tables = parseLiveTableBlueprints(sampleCreateAndInsert);
+    render(<TableVisualizerCard tables={tables} mode="postgres_preview" />);
+    expect(screen.getByText('sales_orders')).toBeInTheDocument();
+    expect(screen.getByText('9 cols · 1 row')).toBeInTheDocument();
+    expect(screen.getByText('PostgreSQL Preview (Not Saved)')).toBeInTheDocument();
+    expect(screen.getByText('Asha Nair')).toBeInTheDocument();
+    expect(screen.getByText('NUMERIC(10,2)')).toBeInTheDocument();
   });
 });

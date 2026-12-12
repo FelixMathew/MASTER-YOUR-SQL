@@ -147,3 +147,67 @@ def test_row_limit_truncation(client: TestClient):
     assert data["ok"] is True
     assert data["row_count"] == 500
     assert data["truncated"] is True
+
+
+def test_create_table_and_insert_preview_without_saving(client: TestClient):
+    client.post("/api/sql/reset", headers=HEADERS, json={"dataset": "sandbox"})
+
+    ddl_and_insert = """
+    CREATE TABLE sales_orders (
+        order_id INTEGER PRIMARY KEY,
+        customer_name VARCHAR(100) NOT NULL,
+        product VARCHAR(100) NOT NULL,
+        category VARCHAR(50) NOT NULL,
+        quantity INTEGER NOT NULL CHECK (quantity > 0),
+        unit_price NUMERIC(10,2) NOT NULL CHECK (unit_price >= 0),
+        rating NUMERIC(2,1) CHECK (rating BETWEEN 0 AND 5),
+        order_date DATE NOT NULL,
+        city VARCHAR(50) NOT NULL
+    );
+    INSERT INTO sales_orders VALUES
+        (1, 'Asha Nair', 'Lantern', 'Lighting', 2, 40.50, 4.8, '2026-06-15', 'Chennai');
+    """
+    r = client.post(
+        "/api/sql/execute",
+        headers=HEADERS,
+        json={
+            "sql": ddl_and_insert,
+            "dataset": "sandbox",
+            "capture_diff": True,
+            "preview_rollback": True,
+        },
+    )
+    data = r.json()
+    assert data["ok"] is True
+    assert data["mutated_database"] is False
+    assert len(data["source_tables"]) == 1
+
+    snap = data["source_tables"][0]
+    assert snap["table_name"] == "sales_orders"
+    assert len(snap["columns"]) == 9
+    assert snap["primary_keys"] == ["order_id"]
+    assert len(snap["rows"]) == 1
+    assert snap["rows"][0][1] == "Asha Nair"
+    assert snap["rows"][0][5] == 40.5
+
+    details_by_name = {d["name"]: d for d in snap["column_details"]}
+    assert details_by_name["order_id"]["is_primary_key"] is True
+    assert details_by_name["customer_name"]["nullable"] is False
+    assert details_by_name["rating"]["nullable"] is True
+    assert len(details_by_name["quantity"]["check_constraints"]) == 1
+    assert len(details_by_name["rating"]["check_constraints"]) == 1
+
+    # Confirm table was NOT saved to PostgreSQL workspace
+    schema_after = client.get("/api/sql/schema?dataset=sandbox", headers=HEADERS).json()
+    table_names = [t["table_name"] for t in schema_after["tables"]]
+    assert "sales_orders" not in table_names
+
+    # Verify PostgreSQL genuinely enforces CHECK constraints even in preview_rollback mode
+    invalid_insert = ddl_and_insert.replace("(1, 'Asha Nair', 'Lantern', 'Lighting', 2,", "(1, 'Asha Nair', 'Lantern', 'Lighting', 0,")
+    bad = client.post(
+        "/api/sql/execute",
+        headers=HEADERS,
+        json={"sql": invalid_insert, "dataset": "sandbox", "preview_rollback": True},
+    )
+    assert bad.json()["ok"] is False
+    assert "CHECK" in (bad.json()["error_hint"] or "")
