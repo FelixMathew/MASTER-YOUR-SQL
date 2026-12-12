@@ -1,5 +1,6 @@
 import logging
 import socket
+import time
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote_plus
@@ -167,11 +168,20 @@ def ensure_postgres_ready(pgdata_override: Optional[Path] = None) -> dict:
     port = settings.POSTGRES_PORT
     mode = "external"
 
-    if not _can_connect_tcp(host, port):
-        if not settings.AUTO_START_LOCAL_POSTGRES:
+    reachable = _can_connect_tcp(host, port)
+    if not reachable and not settings.AUTO_START_LOCAL_POSTGRES:
+        # Wait up to 45s for managed cloud/Docker PostgreSQL provisioning to accept TCP connections
+        for _ in range(45):
+            time.sleep(1)
+            if _can_connect_tcp(host, port, timeout=1.0):
+                reachable = True
+                break
+        if not reachable:
             raise RuntimeError(
                 f"Cannot reach PostgreSQL at {host}:{port} and AUTO_START_LOCAL_POSTGRES is disabled."
             )
+
+    if not reachable:
         import pgserver
         from pgserver._commands import pg_ctl
         from pgserver.utils import PostmasterInfo, find_suitable_port
@@ -233,7 +243,8 @@ def ensure_postgres_ready(pgdata_override: Optional[Path] = None) -> dict:
     else:
         # External PostgreSQL is up: try connecting to APP_DATABASE_URL first; if missing, try superuser bootstrap
         try:
-            test_conn = psycopg2.connect(settings.APP_DATABASE_URL)
+            app_psycopg2_dsn = settings.APP_DATABASE_URL.replace("postgresql+psycopg2://", "postgresql://", 1)
+            test_conn = psycopg2.connect(app_psycopg2_dsn)
             test_conn.close()
         except Exception:
             try:
